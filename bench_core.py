@@ -2056,32 +2056,57 @@ def _check_git_source_update(repo=APP_REPO, timeout=12):
     return None
 
 
-def check_app_update(current_version=APP_VERSION, repo=APP_REPO, timeout=12, local_sha=None):
-    latest_url = f"https://github.com/{repo}/releases/latest"
+def check_app_update(current_version=APP_VERSION, repo=APP_REPO, timeout=12, local_sha=None, channel="stable"):
     headers = {"User-Agent": f"LUNA-Benchmark-Studio/{current_version}"}
-    req = urllib.request.Request(latest_url, method="HEAD", headers=headers)
-    try:
+    prerelease = str(channel or "").strip().lower() in ("prerelease", "pre-release", "beta", "preview", "all")
+    asset_url_override = ""
+    if prerelease:
+        api_url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
+        api_headers = {**headers, "Accept": "application/vnd.github+json"}
+        req = urllib.request.Request(api_url, headers=api_headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            final_url = resp.geturl()
-    except urllib.error.HTTPError as err:
-        if err.code == 405:
-            req = urllib.request.Request(latest_url, headers=headers)
+            releases = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if not isinstance(releases, list):
+            return None
+        item = next((r for r in releases if isinstance(r, dict) and not r.get("draft") and r.get("tag_name")), None)
+        if not item:
+            return None
+        tag = item["tag_name"]
+        version = tag.lstrip("vV")
+        preferred = _platform_release_asset(version)
+        assets = [a for a in (item.get("assets") or []) if isinstance(a, dict) and a.get("name")]
+        chosen = next((a for a in assets if a.get("name") == preferred), None)
+        if chosen is None and WINDOWS:
+            chosen = next((a for a in assets if str(a.get("name")).endswith("-win-x64.exe")), None)
+        elif chosen is None and PLATFORM == "linux":
+            chosen = next((a for a in assets if str(a.get("name")).endswith(".tar.gz")), None)
+        asset_name = chosen["name"] if chosen else preferred
+        asset_url_override = (chosen.get("browser_download_url") or "") if chosen else ""
+    else:
+        latest_url = f"https://github.com/{repo}/releases/latest"
+        req = urllib.request.Request(latest_url, method="HEAD", headers=headers)
+        try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 final_url = resp.geturl()
-        else:
-            raise
-    match = re.search(r"/releases/tag/([^/?#]+)$", urlsplit(final_url).path)
-    if not match:
-        return _check_git_source_update(repo=repo, timeout=timeout)
-    tag = unquote(match.group(1))
+        except urllib.error.HTTPError as err:
+            if err.code == 405:
+                req = urllib.request.Request(latest_url, headers=headers)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    final_url = resp.geturl()
+            else:
+                raise
+        match = re.search(r"/releases/tag/([^/?#]+)$", urlsplit(final_url).path)
+        if not match:
+            return _check_git_source_update(repo=repo, timeout=timeout)
+        tag = unquote(match.group(1))
+        version = tag.lstrip("vV")
+        asset_name = _platform_release_asset(version)
     remote_ver = parse_semver(tag)
     local_ver = parse_semver(current_version)
     remote_key = version_key(tag)
     local_key = version_key(current_version)
     if not remote_ver or not local_ver or remote_key < local_key:
         return None
-    version = tag.lstrip("vV")
-    asset_name = _platform_release_asset(version)
     base = f"https://github.com/{repo}/releases/download/{tag}"
     expected_sha = ""
     if asset_name:
@@ -2089,11 +2114,12 @@ def check_app_update(current_version=APP_VERSION, repo=APP_REPO, timeout=12, loc
             sums_req = urllib.request.Request(f"{base}/SHA256SUMS.txt", headers=headers)
             with urllib.request.urlopen(sums_req, timeout=timeout) as resp:
                 sums_text = resp.read(65536).decode("utf-8", errors="replace")
-            expected_sha = parse_sha256sums(sums_text).get(asset_name, "")
+            sums = parse_sha256sums(sums_text)
+            expected_sha = sums.get(asset_name) or sums.get(_platform_release_asset(version)) or ""
         except (OSError, urllib.error.URLError):
             expected_sha = ""
     hotfix = False
-    if remote_key == local_key and not is_prerelease_version(current_version):
+    if remote_key == local_key:
         if not getattr(sys, "frozen", False) and local_sha is None:
             return _check_git_source_update(repo=repo, timeout=timeout)
         installed = (local_sha if local_sha is not None else _installed_app_sha()).lower()
@@ -2106,7 +2132,7 @@ def check_app_update(current_version=APP_VERSION, repo=APP_REPO, timeout=12, loc
         "hotfix": hotfix,
         "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
         "asset_name": asset_name,
-        "asset_url": f"{base}/{asset_name}" if asset_name else "",
+        "asset_url": asset_url_override or (f"{base}/{asset_name}" if asset_name else ""),
         "sha256": expected_sha,
     }
 

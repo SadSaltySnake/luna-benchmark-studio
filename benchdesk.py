@@ -120,6 +120,7 @@ class Studio(tk.Tk):
         self.visibility_messages = queue.Queue()
         self.update_scan = None
         self.auto_update = bool(self.state.get("auto_update", True))
+        self.update_channel = "prerelease" if str(self.state.get("update_channel", "stable")).strip().lower() in ("prerelease", "pre-release", "beta", "preview", "all") else "stable"
         self.app_update_queue = queue.Queue()
         self.app_update_info = None
         self.app_update_file = None
@@ -1142,6 +1143,9 @@ class Studio(tk.Tk):
         auto_upd = tk.BooleanVar(self, value=self.auto_update)
         ttk.Checkbutton(output_actions, text="Auto-update app", variable=auto_upd,
                         command=lambda: self.safely(lambda: self.set_auto_update(auto_upd.get()))).pack(side="right", padx=7)
+        pre = tk.BooleanVar(self, value=(self.update_channel == "prerelease"))
+        ttk.Checkbutton(output_actions, text="Include prerelease updates", variable=pre,
+                        command=lambda: self.safely(lambda: self.set_update_channel("prerelease" if pre.get() else "stable"))).pack(side="right", padx=7)
         motion = tk.BooleanVar(self, value=self.animate_launcher)
         ttk.Checkbutton(output_actions, text="Animate launcher", variable=motion,
                         command=lambda: self.safely(lambda: self.set_launcher_motion(motion.get()))).pack(side="right", padx=7)
@@ -1193,6 +1197,14 @@ class Studio(tk.Tk):
         if enabled:
             self.maybe_check_app_update()
 
+    def set_update_channel(self, channel):
+        self.update_channel = "prerelease" if str(channel).strip().lower() in ("prerelease", "pre-release", "beta", "preview", "all") else "stable"
+        self.state["update_channel"] = self.update_channel
+        self.save()
+        self.app_update_dismissed = False
+        if self.auto_update:
+            self.maybe_check_app_update()
+
     def maybe_check_app_update(self):
         self.app_update_timer = None
         if self.auto_update:
@@ -1211,7 +1223,7 @@ class Studio(tk.Tk):
 
         def worker():
             try:
-                info = core.check_app_update()
+                info = core.check_app_update(channel=getattr(self, "update_channel", "stable"))
             except Exception as error:
                 self.app_update_queue.put(("check_error", manual, str(error)))
             else:

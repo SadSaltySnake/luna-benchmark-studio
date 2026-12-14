@@ -470,6 +470,73 @@ class StudioTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     core.download_app_update(bad_info, dest_dir=Path(tmp))
 
+    def test_app_update_channel_prerelease(self):
+        stable_asset = core._platform_release_asset("0.9.9")
+        beta_asset = core._platform_release_asset("0.9.10-beta.1")
+        beta_url = f"https://example.test/{beta_asset}"
+        stable_url = f"https://example.test/{stable_asset}"
+        beta_sha = "a" * 64
+        stable_sha = "b" * 64
+        releases_body = json.dumps([
+            {"tag_name": "v0.9.10-beta.1", "draft": False, "prerelease": True,
+             "assets": [{"name": beta_asset, "browser_download_url": beta_url}]},
+            {"tag_name": "v0.9.9", "draft": False, "prerelease": False,
+             "assets": [{"name": stable_asset, "browser_download_url": stable_url}]},
+        ]).encode("utf-8")
+        sums_body = f"{beta_sha}  {beta_asset}\n{stable_sha}  {stable_asset}\n".encode("utf-8")
+
+        class FakeResp:
+            def __init__(self, url, data=b""):
+                self._url = url
+                self._data = data
+                self._pos = 0
+                self.headers = {"Content-Length": str(len(data))}
+
+            def geturl(self):
+                return self._url
+
+            def read(self, n=-1):
+                if n < 0:
+                    chunk, self._pos = self._data[self._pos:], len(self._data)
+                    return chunk
+                chunk = self._data[self._pos:self._pos + n]
+                self._pos += len(chunk)
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=12):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "api.github.com" in url and "/releases" in url and not url.endswith("/SHA256SUMS.txt"):
+                return FakeResp(url, releases_body)
+            if url.endswith("/SHA256SUMS.txt"):
+                return FakeResp(url, sums_body)
+            if url.endswith("/releases/latest"):
+                return FakeResp("https://github.com/ScikuVRC/luna-benchmark-studio/releases/tag/v0.9.9")
+            return FakeResp(url, b"")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            info = core.check_app_update(current_version="0.9.9", channel="prerelease")
+            self.assertIsNotNone(info)
+            self.assertEqual(info["version"], "0.9.10-beta.1")
+            self.assertFalse(info["hotfix"])
+            self.assertEqual(info["asset_name"], beta_asset)
+            self.assertEqual(info["asset_url"], beta_url)
+            self.assertEqual(info["sha256"], beta_sha)
+            self.assertIsNone(core.check_app_update(current_version="0.9.10-beta.1", local_sha=beta_sha, channel="prerelease"))
+            hot = core.check_app_update(current_version="0.9.10-beta.1", local_sha="1" * 64, channel="prerelease")
+            self.assertIsNotNone(hot)
+            self.assertTrue(hot["hotfix"])
+            self.assertIsNone(core.check_app_update(current_version="0.9.10-beta.2", channel="prerelease"))
+            grad = core.check_app_update(current_version="0.9.9-beta.1", local_sha="1" * 64)
+            self.assertIsNotNone(grad)
+            self.assertEqual(grad["version"], "0.9.9")
+            self.assertFalse(grad["hotfix"])
+
     def test_release_link_normalizes_github_subpaths(self):
         self.assertEqual(
             core.source_revision("https://github.com/motherforge/mothercore/releases", "v0.2.3"),
